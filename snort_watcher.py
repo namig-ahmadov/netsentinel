@@ -15,7 +15,27 @@ def _to_int(val: Any, default: int = 3) -> int:
         return default
 
 
-def parse_snort_line(line: str, line_no: int, log_path: Path, iface: str) -> dict[str, Any] | None:
+def _extract_ip(
+    data: dict[str, Any],
+    addr_keys: tuple[str, ...],
+    ap_keys: tuple[str, ...],
+) -> str:
+    for k in addr_keys:
+        if data.get(k):
+            return str(data[k])
+    for k in ap_keys:
+        val = data.get(k)
+        if val:
+            return str(val)
+    return "0.0.0.0"
+
+
+def parse_snort_line(
+    line: str,
+    line_no: int,
+    log_path: Path,
+    iface: str,
+) -> dict[str, Any] | None:
     clean = line.strip()
     if not clean:
         return None
@@ -40,11 +60,18 @@ def parse_snort_line(line: str, line_no: int, log_path: Path, iface: str) -> dic
         default=3,
     )
 
+    src_ip = _extract_ip(data, ("src_addr", "src_ip"), ("src_ap",))
+    dst_ip = _extract_ip(data, ("dst_addr", "dst_ip"), ("dst_ap",))
+
     return {
-        "timestamp": str(data.get("timestamp") or data.get("time") or datetime.now(timezone.utc).isoformat()),
+        "timestamp": str(
+            data.get("timestamp")
+            or data.get("time")
+            or datetime.now(timezone.utc).isoformat()
+        ),
         "iface": iface,
-        "src_ip": str(data.get("src_addr") or data.get("src_ip") or "0.0.0.0"),
-        "dst_ip": str(data.get("dst_addr") or data.get("dst_ip") or "0.0.0.0"),
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
         "proto": str(data.get("proto") or data.get("protocol") or "IP").upper(),
         "signature": signature,
         "severity": severity,
@@ -65,7 +92,7 @@ def watch_snort_log(
             continue
 
         with log_path.open("r", encoding="utf-8", errors="replace") as f:
-            
+
             for _ in f:
                 line_no += 1
 
@@ -86,6 +113,8 @@ def watch_snort_log(
                     parsed = parse_snort_line(line, line_no, log_path, iface)
                     if parsed:
                         save_alert(parsed)
-                        print(f"[ALERT] {parsed['src_ip']} -> {parsed['dst_ip']} | {parsed['signature']}")
+                        print(
+                            f"[ALERT] {parsed['src_ip']} -> {parsed['dst_ip']} | {parsed['signature']}"
+                        )
                 except json.JSONDecodeError:
-                    print(f"[WARN] Битый JSON в строке #{line_no}")
+                    print(f"[WARN] Error occured on JSON in #{line_no}")

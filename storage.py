@@ -70,3 +70,11 @@ def get_alerts(limit: int = 50, db_path: Path = DB_PATH) -> list[dict[str, Any]]
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def clear_alerts(db_path: Path = DB_PATH) -> None:
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM alerts")
+    conn.commit()
+    conn.close()
