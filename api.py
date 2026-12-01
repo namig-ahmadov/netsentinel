@@ -1,13 +1,15 @@
 import os
 import threading
+import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from config import INTERFACE
 from snort_watcher import watch_snort_log
 from storage import clear_alerts, get_alerts, init_db
 
-app = FastAPI(title="NetSentinel Basic Snort API")
+app = FastAPI(title="NetSentinel AI NIDS API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -15,6 +17,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+OLLAMA_URL = "http://localhost:11434/api/generate"
+
+LLM_MODEL = "llama3.2:3b"
+
+
+class AskRequest(BaseModel):
+    alert_id: str
+    signature: str
+    description: str
+    question: str
 
 
 def _map_severity(sev: int) -> tuple[str, float]:
@@ -79,3 +92,23 @@ def telemetry() -> dict:
         "cpu_freq_ghz": 2.4,
         "cpu_status": "OPTIMAL" if cpu_percent < 80 else "HIGH LOAD",
     }
+
+
+@app.post("/ask")
+def ask_llama(req: AskRequest) -> dict:
+    prompt = (
+        f"You are a cybersecurity NIDS assistant. Analyze this Snort alert:\n"
+        f"ID: {req.alert_id}\nSignature: {req.signature}\nDetails: {req.description}\n\n"
+        f"User question: {req.question}\n"
+        f"Give a concise, practical answer."
+    )
+    try:
+        resp = requests.post(
+            OLLAMA_URL,
+            json={"model": LLM_MODEL, "prompt": prompt, "stream": False},
+            timeout=60,
+        )
+        resp.raise_for_status()
+        return {"reply": resp.json().get("response", "Empty response from Llama.")}
+    except Exception as e:
+        return {"reply": f"LLM Error: {e}"}
