@@ -1,5 +1,7 @@
 import os
 import threading
+import time
+import psutil
 import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,8 +21,17 @@ app.add_middleware(
 )
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
-
 LLM_MODEL = "llama3.2:3b"
+
+
+def _get_packet_count() -> int:
+    per_nic = psutil.net_io_counters(pernic=True)
+    net = per_nic.get(INTERFACE) or psutil.net_io_counters()
+    return net.packets_recv + net.packets_sent
+
+
+_last_net_time = time.time()
+_last_net_packets = _get_packet_count()
 
 
 class AskRequest(BaseModel):
@@ -41,6 +52,7 @@ def _map_severity(sev: int) -> tuple[str, float]:
 @app.on_event("startup")
 def startup() -> None:
     init_db()
+    psutil.cpu_percent(interval=None)
     t = threading.Thread(target=watch_snort_log, daemon=True)
     t.start()
 
@@ -76,8 +88,17 @@ def delete_alerts() -> dict:
 
 @app.get("/telemetry")
 def telemetry() -> dict:
-    load_1m = os.getloadavg()[0]
-    cpu_percent = min(round((load_1m / (os.cpu_count() or 4)) * 100, 1), 100.0)
+    global _last_net_time, _last_net_packets
+
+    now = time.time()
+    current_packets = _get_packet_count()
+    dt = max(now - _last_net_time, 0.1)
+    pps = max(round((current_packets - _last_net_packets) / dt, 1), 0.0)
+
+    _last_net_time = now
+    _last_net_packets = current_packets
+
+    cpu_percent = psutil.cpu_percent(interval=None)
 
     recent = get_alerts(limit=10)
     avg_score = 0.1
@@ -86,7 +107,7 @@ def telemetry() -> dict:
         avg_score = round(sum(scores) / len(scores), 2)
 
     return {
-        "packets_per_sec": len(recent) * 12,
+        "packets_per_sec": pps,
         "anomaly_score": avg_score,
         "cpu_percent": cpu_percent,
         "cpu_freq_ghz": 2.4,
