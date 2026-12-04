@@ -21,7 +21,7 @@ app.add_middleware(
 )
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
-LLM_MODEL = "llama3.2:3b"
+LLM_MODEL = "llama3.2:1b"
 
 
 def _get_packet_count() -> int:
