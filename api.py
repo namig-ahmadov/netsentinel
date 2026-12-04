@@ -1,17 +1,14 @@
-import os
-import threading
+import json
 import time
+import urllib.request
+import urllib.error
 import psutil
-import requests
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from storage import init_db, get_alerts
 
-from config import INTERFACE
-from snort_watcher import watch_snort_log
-from storage import clear_alerts, get_alerts, init_db
-
-app = FastAPI(title="NetSentinel AI NIDS API")
+app = FastAPI(title="NetSentinel AI NIDS")
 
 app.add_middleware(
     CORSMiddleware,
@@ -20,116 +17,78 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
 LLM_MODEL = "llama3.2:1b"
+OLLAMA_URL = "http://localhost:11434/api/generate"
 
-
-def _get_packet_count() -> int:
-    per_nic = psutil.net_io_counters(pernic=True)
-    net = per_nic.get(INTERFACE) or psutil.net_io_counters()
-    return net.packets_recv + net.packets_sent
-
-
+_last_net_io = psutil.net_io_counters()
 _last_net_time = time.time()
-_last_net_packets = _get_packet_count()
 
+@app.on_event("startup")
+def startup_event():
+    init_db()
 
 class AskRequest(BaseModel):
     alert_id: str
     signature: str
-    description: str
+    description: str = ""
     question: str
 
-
-def _map_severity(sev: int) -> tuple[str, float]:
-    if sev == 1:
-        return "CRITICAL", 0.90
-    if sev == 2:
-        return "WARNING", 0.65
-    return "INFO", 0.35
-
-
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
-    psutil.cpu_percent(interval=None)
-    t = threading.Thread(target=watch_snort_log, daemon=True)
-    t.start()
-
-
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok", "interface": INTERFACE}
-
-
-@app.get("/alerts")
-def alerts(limit: int = 50) -> dict:
-    raw_alerts = get_alerts(limit=limit)
-    formatted = []
-    for a in raw_alerts:
-        sev_str, score = _map_severity(int(a["severity"]))
-        formatted.append({
-            "id": f"ALRT-{a['id']}",
-            "title": a["signature"],
-            "severity": sev_str,
-            "description": f"[{a['proto']}] {a['src_ip']} -> {a['dst_ip']} on {a['iface']} (ref: {a['evidence_ref']})",
-            "ai_suggestion": f"Snort rule '{a['signature']}' triggered from {a['src_ip']} to {a['dst_ip']}.",
-            "anomaly_score": score,
-            "timestamp": a["timestamp"],
-        })
-    return {"interface": INTERFACE, "alerts": formatted}
-
-
-@app.delete("/alerts")
-def delete_alerts() -> dict:
-    clear_alerts()
-    return {"status": "cleared"}
-
+async def health():
+    return {"status": "ok"}
 
 @app.get("/telemetry")
-def telemetry() -> dict:
-    global _last_net_time, _last_net_packets
-
+async def telemetry():
+    global _last_net_io, _last_net_time
     now = time.time()
-    current_packets = _get_packet_count()
-    dt = max(now - _last_net_time, 0.1)
-    pps = max(round((current_packets - _last_net_packets) / dt, 1), 0.0)
+    current_net = psutil.net_io_counters()
+    elapsed = max(now - _last_net_time, 0.1)
 
+    packets_sent = current_net.packets_sent - _last_net_io.packets_sent
+    packets_recv = current_net.packets_recv - _last_net_io.packets_recv
+    packets_per_sec = round((packets_sent + packets_recv) / elapsed, 1)
+
+    _last_net_io = current_net
     _last_net_time = now
-    _last_net_packets = current_packets
-
-    cpu_percent = psutil.cpu_percent(interval=None)
-
-    recent = get_alerts(limit=10)
-    avg_score = 0.1
-    if recent:
-        scores = [_map_severity(int(a["severity"]))[1] for a in recent]
-        avg_score = round(sum(scores) / len(scores), 2)
 
     return {
-        "packets_per_sec": pps,
-        "anomaly_score": avg_score,
-        "cpu_percent": cpu_percent,
-        "cpu_freq_ghz": 2.4,
-        "cpu_status": "OPTIMAL" if cpu_percent < 80 else "HIGH LOAD",
+        "cpu_percent": psutil.cpu_percent(interval=None),
+        "memory_percent": psutil.virtual_memory().percent,
+        "packets_per_sec": packets_per_sec,
     }
 
+@app.get("/alerts")
+async def alerts(limit: int = 50):
+    return get_alerts(limit=limit)
 
 @app.post("/ask")
-def ask_llama(req: AskRequest) -> dict:
+def ask_llama(req: AskRequest):
     prompt = (
-        f"You are a cybersecurity NIDS assistant. Analyze this Snort alert:\n"
-        f"ID: {req.alert_id}\nSignature: {req.signature}\nDetails: {req.description}\n\n"
-        f"User question: {req.question}\n"
+        f"You are a cybersecurity analyst for NetSentinel NIDS.\n"
+        f"Alert Signature: {req.signature}\n"
+        f"Details: {req.description}\n"
+        f"User Question: {req.question}\n"
         f"Give a concise, practical answer."
     )
+
+    payload = json.dumps({
+        "model": LLM_MODEL,
+        "prompt": prompt,
+        "stream": False,
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
     try:
-        resp = requests.post(
-            OLLAMA_URL,
-            json={"model": LLM_MODEL, "prompt": prompt, "stream": False},
-            timeout=60,
-        )
-        resp.raise_for_status()
-        return {"reply": resp.json().get("response", "Empty response from Llama.")}
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return {"reply": data.get("response", "").strip()}
+    except urllib.error.URLError as e:
+        raise HTTPException(status_code=502, detail=f"Ollama error: {str(e)}")
     except Exception as e:
-        return {"reply": f"LLM Error: {e}"}
+        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
