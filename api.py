@@ -17,7 +17,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-LLM_MODEL = "llama3.2:1b"
+LLM_MODEL = "qwen2.5:0.5b"
 OLLAMA_URL = "http://localhost:11434/api/generate"
 
 _last_net_io = psutil.net_io_counters()
