@@ -6,7 +6,7 @@ import psutil
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from storage import init_db, get_alerts
+from storage import init_db, get_alerts, clear_alerts
 
 app = FastAPI(title="NetSentinel AI NIDS")
 
@@ -68,6 +68,12 @@ async def alerts(limit: int = 50):
     if isinstance(data, list):
         return {"alerts": data}
     return data
+
+
+@app.delete("/alerts")
+def delete_alerts():
+    clear_alerts()
+    return {"status": "cleared"}
 
 
 @app.post("/ask")
