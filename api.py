@@ -23,9 +23,11 @@ OLLAMA_URL = "http://localhost:11434/api/generate"
 _last_net_io = psutil.net_io_counters()
 _last_net_time = time.time()
 
+
 @app.on_event("startup")
 def startup_event():
     init_db()
+
 
 class AskRequest(BaseModel):
     alert_id: str
@@ -33,9 +35,11 @@ class AskRequest(BaseModel):
     description: str = ""
     question: str
 
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
 
 @app.get("/telemetry")
 async def telemetry():
@@ -57,9 +61,14 @@ async def telemetry():
         "packets_per_sec": packets_per_sec,
     }
 
+
 @app.get("/alerts")
 async def alerts(limit: int = 50):
-    return get_alerts(limit=limit)
+    data = get_alerts(limit=limit)
+    if isinstance(data, list):
+        return {"alerts": data}
+    return data
+
 
 @app.post("/ask")
 def ask_llama(req: AskRequest):
@@ -75,6 +84,7 @@ def ask_llama(req: AskRequest):
         "model": LLM_MODEL,
         "prompt": prompt,
         "stream": False,
+        "options": {"num_predict": 80},
     }).encode("utf-8")
 
     request = urllib.request.Request(
