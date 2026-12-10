@@ -8,11 +8,41 @@ from config import INTERFACE, POLL_INTERVAL_SEC, SNORT_ALERT_LOG
 from storage import save_alert
 
 
+SEVERITY_BY_SID = {
+    "1000001": 1,
+    "112": 2,
+}
+
+SEVERITY_BY_SIGNATURE = {
+    "dos tcp syn flood to raspberry pi": 1,
+    "arp_spoof": 2,
+}
+
+
 def _to_int(val: Any, default: int = 3) -> int:
     try:
         return int(val)
     except (TypeError, ValueError):
         return default
+
+
+def _severity_from_rule(rule_str: str, fallback: int = 3) -> int:
+    if not rule_str:
+        return fallback
+    parts = str(rule_str).split(":")
+    if len(parts) > 1:
+        sid = parts[1]
+        if sid in SEVERITY_BY_SID:
+            return SEVERITY_BY_SID[sid]
+    return fallback
+
+
+def _severity_from_signature(signature: str, fallback: int = 3) -> int:
+    s = signature.lower()
+    for key, sev in SEVERITY_BY_SIGNATURE.items():
+        if key in s:
+            return sev
+    return fallback
 
 
 def _extract_ip(
@@ -52,13 +82,26 @@ def parse_snort_line(
         or "Snort Alert"
     )
 
-    severity = _to_int(
+    rule_str = str(
+        data.get("rule")
+        or alert_obj.get("rule")
+        or rule.get("sid")
+        or ""
+    )
+
+    explicit_priority = (
         data.get("priority")
         or alert_obj.get("priority")
         or rule.get("priority")
-        or data.get("severity"),
-        default=3,
+        or data.get("severity")
     )
+
+    if explicit_priority is not None:
+        severity = _to_int(explicit_priority, default=3)
+    else:
+        severity = _severity_from_rule(rule_str, fallback=3)
+        if severity == 3:
+            severity = _severity_from_signature(signature, fallback=3)
 
     src_ip = _extract_ip(data, ("src_addr", "src_ip"), ("src_ap",))
     dst_ip = _extract_ip(data, ("dst_addr", "dst_ip"), ("dst_ap",))
@@ -114,7 +157,7 @@ def watch_snort_log(
                     if parsed:
                         save_alert(parsed)
                         print(
-                            f"[ALERT] {parsed['src_ip']} -> {parsed['dst_ip']} | {parsed['signature']}"
+                            f"[ALERT] {parsed['src_ip']} -> {parsed['dst_ip']} | sev={parsed['severity']} | {parsed['signature']}"
                         )
                 except json.JSONDecodeError:
                     print(f"[WARN] Error occured on JSON in #{line_no}")
