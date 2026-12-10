@@ -1,5 +1,6 @@
 import json
 import time
+import threading
 import urllib.request
 import urllib.error
 import psutil
@@ -7,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from storage import init_db, get_alerts, clear_alerts
+from snort_watcher import watch_snort_log
 
 app = FastAPI(title="NetSentinel AI NIDS")
 
@@ -27,6 +29,7 @@ _last_net_time = time.time()
 @app.on_event("startup")
 def startup_event():
     init_db()
+    threading.Thread(target=watch_snort_log, daemon=True).start()
 
 
 class AskRequest(BaseModel):
