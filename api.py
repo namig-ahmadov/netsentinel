@@ -79,15 +79,17 @@ async def telemetry():
 
 @app.get("/alerts")
 async def alerts(limit: int = 50):
-    data = get_alerts(limit=limit)
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(None, get_alerts, limit)
     if isinstance(data, list):
         return {"alerts": data}
     return data
 
 
 @app.delete("/alerts")
-def delete_alerts():
-    clear_alerts()
+async def delete_alerts():
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, clear_alerts)
     return {"status": "cleared"}
 
 
