@@ -47,7 +47,7 @@ def _call_ollama(payload: bytes) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=120) as resp:
+    with urllib.request.urlopen(request, timeout=300) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -79,28 +79,31 @@ async def telemetry():
 
 @app.get("/alerts")
 async def alerts(limit: int = 50):
-    loop = asyncio.get_running_loop()
-    data = await loop.run_in_executor(None, get_alerts, limit)
+    data = get_alerts(limit=limit)
     if isinstance(data, list):
         return {"alerts": data}
     return data
 
 
 @app.delete("/alerts")
-async def delete_alerts():
-    loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, clear_alerts)
+def delete_alerts():
+    clear_alerts()
     return {"status": "cleared"}
 
 
 @app.post("/ask")
 async def ask_llama(req: AskRequest):
     prompt = (
-        f"You are a cybersecurity analyst for NetSentinel NIDS.\n"
-        f"Alert Signature: {req.signature}\n"
+        f"You are a cybersecurity analyst. Analyze the alert below and answer in exactly three short sections.\n"
+        f"\n"
+        f"Alert signature: {req.signature}\n"
         f"Details: {req.description}\n"
-        f"User Question: {req.question}\n"
-        f"Answer in at most 2 short sentences. No preamble, no repetition of the question."
+        f"User question: {req.question}\n"
+        f"\n"
+        f"Format your answer as:\n"
+        f"1) What happened: one sentence describing the attack.\n"
+        f"2) Risk: one sentence about the impact.\n"
+        f"3) Action: one sentence with a concrete mitigation step.\n"
     )
 
     payload = json.dumps({
@@ -108,9 +111,10 @@ async def ask_llama(req: AskRequest):
         "prompt": prompt,
         "stream": False,
         "options": {
-            "num_predict": 150,
-            "temperature": 0.2,
+            "num_predict": 220,
+            "temperature": 0.3,
             "top_p": 0.9,
+            "repeat_penalty": 1.1,
         },
     }).encode("utf-8")
 
@@ -118,7 +122,8 @@ async def ask_llama(req: AskRequest):
 
     try:
         data = await loop.run_in_executor(None, _call_ollama, payload)
-        return {"reply": data.get("response", "").strip()}
+        reply = data.get("response", "").strip()
+        return {"reply": reply}
     except urllib.error.URLError as e:
         raise HTTPException(status_code=502, detail=f"Ollama error: {str(e)}")
     except Exception as e:
