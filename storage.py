@@ -1,125 +1,126 @@
-import asyncio
-import json
-import time
+import sqlite3
 import threading
-import urllib.request
-import urllib.error
-import psutil
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from storage import init_db, get_alerts, clear_alerts
-from snort_watcher import watch_snort_log
+from pathlib import Path
+from typing import Any
 
-app = FastAPI(title="NetSentinel AI NIDS")
+from config import DB_PATH
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-LLM_MODEL = "qwen2.5:0.5b"
-OLLAMA_URL = "http://localhost:11434/api/generate"
-
-_last_net_io = psutil.net_io_counters()
-_last_net_time = time.time()
+_conn_lock = threading.Lock()
+_shared_conn: sqlite3.Connection | None = None
 
 
-@app.on_event("startup")
-def startup_event():
-    init_db()
-    threading.Thread(target=watch_snort_log, daemon=True).start()
+def _configure(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.row_factory = sqlite3.Row
 
 
-class AskRequest(BaseModel):
-    alert_id: str
-    signature: str
-    description: str = ""
-    question: str
+def get_shared_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
+    global _shared_conn
+    with _conn_lock:
+        if _shared_conn is None:
+            _shared_conn = sqlite3.connect(
+                db_path, timeout=5.0, check_same_thread=False
+            )
+            _configure(_shared_conn)
+        return _shared_conn
 
 
-def _call_ollama(payload: bytes) -> dict:
-    request = urllib.request.Request(
-        OLLAMA_URL,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
+def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=5.0, check_same_thread=False)
+    _configure(conn)
+    return conn
+
+
+def init_db(db_path: Path = DB_PATH) -> None:
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        iface TEXT NOT NULL,
+        src_ip TEXT NOT NULL,
+        dst_ip TEXT NOT NULL,
+        proto TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        severity INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL,
+        anomaly_score REAL NOT NULL DEFAULT 0.5
     )
-    with urllib.request.urlopen(request, timeout=120) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    """)
+    cur.execute("PRAGMA table_info(alerts)")
+    cols = [row[1] for row in cur.fetchall()]
+    if "anomaly_score" not in cols:
+        cur.execute(
+            "ALTER TABLE alerts ADD COLUMN anomaly_score REAL NOT NULL DEFAULT 0.5"
+        )
+    conn.commit()
+    conn.close()
 
 
-@app.get("/health")
-async def health():
-    return {"status": "ok"}
-
-
-@app.get("/telemetry")
-async def telemetry():
-    global _last_net_io, _last_net_time
-    now = time.time()
-    current_net = psutil.net_io_counters()
-    elapsed = max(now - _last_net_time, 0.1)
-
-    packets_sent = current_net.packets_sent - _last_net_io.packets_sent
-    packets_recv = current_net.packets_recv - _last_net_io.packets_recv
-    packets_per_sec = round((packets_sent + packets_recv) / elapsed, 1)
-
-    _last_net_io = current_net
-    _last_net_time = now
-
-    return {
-        "cpu_percent": psutil.cpu_percent(interval=None),
-        "memory_percent": psutil.virtual_memory().percent,
-        "packets_per_sec": packets_per_sec,
-    }
-
-
-@app.get("/alerts")
-async def alerts(limit: int = 50):
-    loop = asyncio.get_running_loop()
-    data = await loop.run_in_executor(None, get_alerts, limit)
-    if isinstance(data, list):
-        return {"alerts": data}
-    return data
-
-
-@app.delete("/alerts")
-async def delete_alerts():
-    loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, clear_alerts)
-    return {"status": "cleared"}
-
-
-@app.post("/ask")
-async def ask_llama(req: AskRequest):
-    prompt = (
-        f"You are a cybersecurity analyst for NetSentinel NIDS.\n"
-        f"Alert Signature: {req.signature}\n"
-        f"Details: {req.description}\n"
-        f"User Question: {req.question}\n"
-        f"Answer in at most 2 short sentences. No preamble, no repetition of the question."
+def save_alert(alert: dict[str, Any], db_path: Path = DB_PATH) -> int:
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO alerts (
+            timestamp, iface, src_ip, dst_ip, proto,
+            signature, severity, source, evidence_ref, anomaly_score
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            alert["timestamp"],
+            alert["iface"],
+            alert["src_ip"],
+            alert["dst_ip"],
+            alert["proto"],
+            alert["signature"],
+            alert["severity"],
+            alert["source"],
+            alert["evidence_ref"],
+            alert.get("anomaly_score", 0.5),
+        ),
     )
+    row_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return int(row_id)
 
-    payload = json.dumps({
-        "model": LLM_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "options": {
-            "num_predict": 50,
-            "temperature": 0.2,
-            "top_p": 0.9,
-        },
-    }).encode("utf-8")
 
-    loop = asyncio.get_running_loop()
+def get_alerts(limit: int = 50, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    with _conn_lock:
+        conn = get_shared_connection(db_path)
+        cur = conn.cursor()
+        rows = cur.execute(
+            "SELECT * FROM alerts ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
-    try:
-        data = await loop.run_in_executor(None, _call_ollama, payload)
-        return {"reply": data.get("response", "").strip()}
-    except urllib.error.URLError as e:
-        raise HTTPException(status_code=502, detail=f"Ollama error: {str(e)}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
+
+def clear_alerts(db_path: Path = DB_PATH) -> None:
+    with _conn_lock:
+        conn = get_shared_connection(db_path)
+        cur = conn.cursor()
+        cur.execute("DELETE FROM alerts")
+        conn.commit()
+
+
+def get_recent_alert_stats(
+    window_seconds: int = 60, db_path: Path = DB_PATH
+) -> dict[str, Any]:
+    with _conn_lock:
+        conn = get_shared_connection(db_path)
+        cur = conn.cursor()
+        rows = cur.execute(
+            "SELECT src_ip, signature FROM alerts ORDER BY id DESC LIMIT 200"
+        ).fetchall()
+    by_ip: dict[str, int] = {}
+    by_sig: dict[str, int] = {}
+    for r in rows:
+        by_ip[r["src_ip"]] = by_ip.get(r["src_ip"], 0) + 1
+        by_sig[r["signature"]] = by_sig.get(r["signature"], 0) + 1
+    return {"total": len(rows), "by_ip": by_ip, "by_sig": by_sig}
