@@ -108,7 +108,7 @@ async def ask_llama(req: AskRequest):
         "prompt": prompt,
         "stream": False,
         "options": {
-            "num_predict": 50,
+            "num_predict": 80,
             "temperature": 0.2,
             "top_p": 0.9,
         },
