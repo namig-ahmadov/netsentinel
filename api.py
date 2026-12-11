@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from storage import init_db, get_alerts, clear_alerts
 from snort_watcher import watch_snort_log
 
-logger = logging.getLogger("netsentinel")
+logger = logging.getLogger("uvicorn.error")
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="NetSentinel AI NIDS")
