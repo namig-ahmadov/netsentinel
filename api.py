@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 import threading
 import traceback
@@ -11,6 +12,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from storage import init_db, get_alerts, clear_alerts
 from snort_watcher import watch_snort_log
+
+logger = logging.getLogger("netsentinel")
+logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="NetSentinel AI NIDS")
 
@@ -30,19 +34,20 @@ _last_net_time = time.time()
 
 def _run_watcher():
     try:
-        print("[WATCHER] thread starting")
+        logger.warning("[WATCHER] thread starting")
         watch_snort_log()
     except Exception as e:
-        print(f"[WATCHER FATAL] {e}")
-        traceback.print_exc()
+        logger.error(f"[WATCHER FATAL] {e}")
+        logger.error(traceback.format_exc())
 
 
 @app.on_event("startup")
 def startup_event():
+    logger.warning("[STARTUP] event fired")
     init_db()
-    print("[STARTUP] launching snort watcher thread")
+    logger.warning("[STARTUP] launching snort watcher thread")
     threading.Thread(target=_run_watcher, daemon=True).start()
-    print("[STARTUP] watcher thread launched")
+    logger.warning("[STARTUP] watcher thread launched")
 
 
 class AskRequest(BaseModel):
