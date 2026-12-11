@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import threading
@@ -37,6 +38,17 @@ class AskRequest(BaseModel):
     signature: str
     description: str = ""
     question: str
+
+
+def _call_ollama(payload: bytes) -> dict:
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 @app.get("/health")
@@ -80,7 +92,7 @@ def delete_alerts():
 
 
 @app.post("/ask")
-def ask_llama(req: AskRequest):
+async def ask_llama(req: AskRequest):
     prompt = (
         f"You are a cybersecurity analyst for NetSentinel NIDS.\n"
         f"Alert Signature: {req.signature}\n"
@@ -96,17 +108,11 @@ def ask_llama(req: AskRequest):
         "options": {"num_predict": 80},
     }).encode("utf-8")
 
-    request = urllib.request.Request(
-        OLLAMA_URL,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    loop = asyncio.get_running_loop()
 
     try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return {"reply": data.get("response", "").strip()}
+        data = await loop.run_in_executor(None, _call_ollama, payload)
+        return {"reply": data.get("response", "").strip()}
     except urllib.error.URLError as e:
         raise HTTPException(status_code=502, detail=f"Ollama error: {str(e)}")
     except Exception as e:
