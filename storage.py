@@ -1,34 +1,15 @@
 import sqlite3
-import threading
 from pathlib import Path
 from typing import Any
 
 from config import DB_PATH
 
-_conn_lock = threading.Lock()
-_shared_conn: sqlite3.Connection | None = None
-
-
-def _configure(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    conn.row_factory = sqlite3.Row
-
-
-def get_shared_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
-    global _shared_conn
-    with _conn_lock:
-        if _shared_conn is None:
-            _shared_conn = sqlite3.connect(
-                db_path, timeout=5.0, check_same_thread=False
-            )
-            _configure(_shared_conn)
-        return _shared_conn
-
 
 def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=5.0, check_same_thread=False)
-    _configure(conn)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.row_factory = sqlite3.Row
     return conn
 
 
@@ -91,33 +72,33 @@ def save_alert(alert: dict[str, Any], db_path: Path = DB_PATH) -> int:
 
 
 def get_alerts(limit: int = 50, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
-    with _conn_lock:
-        conn = get_shared_connection(db_path)
-        cur = conn.cursor()
-        rows = cur.execute(
-            "SELECT * FROM alerts ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    rows = cur.execute(
+        "SELECT * FROM alerts ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
 
 
 def clear_alerts(db_path: Path = DB_PATH) -> None:
-    with _conn_lock:
-        conn = get_shared_connection(db_path)
-        cur = conn.cursor()
-        cur.execute("DELETE FROM alerts")
-        conn.commit()
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM alerts")
+    conn.commit()
+    conn.close()
 
 
 def get_recent_alert_stats(
     window_seconds: int = 60, db_path: Path = DB_PATH
 ) -> dict[str, Any]:
-    with _conn_lock:
-        conn = get_shared_connection(db_path)
-        cur = conn.cursor()
-        rows = cur.execute(
-            "SELECT src_ip, signature FROM alerts ORDER BY id DESC LIMIT 200"
-        ).fetchall()
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    rows = cur.execute(
+        "SELECT src_ip, signature FROM alerts ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    conn.close()
     by_ip: dict[str, int] = {}
     by_sig: dict[str, int] = {}
     for r in rows:
