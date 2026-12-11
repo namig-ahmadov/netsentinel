@@ -98,14 +98,18 @@ async def ask_llama(req: AskRequest):
         f"Alert Signature: {req.signature}\n"
         f"Details: {req.description}\n"
         f"User Question: {req.question}\n"
-        f"Give a concise, practical answer."
+        f"Answer in at most 2 short sentences. No preamble, no repetition of the question."
     )
 
     payload = json.dumps({
         "model": LLM_MODEL,
         "prompt": prompt,
         "stream": False,
-        "options": {"num_predict": 80},
+        "options": {
+            "num_predict": 50,
+            "temperature": 0.2,
+            "top_p": 0.9,
+        },
     }).encode("utf-8")
 
     loop = asyncio.get_running_loop()
