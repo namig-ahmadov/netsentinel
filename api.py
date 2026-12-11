@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 import threading
+import traceback
 import urllib.request
 import urllib.error
 import psutil
@@ -27,10 +28,21 @@ _last_net_io = psutil.net_io_counters()
 _last_net_time = time.time()
 
 
+def _run_watcher():
+    try:
+        print("[WATCHER] thread starting")
+        watch_snort_log()
+    except Exception as e:
+        print(f"[WATCHER FATAL] {e}")
+        traceback.print_exc()
+
+
 @app.on_event("startup")
 def startup_event():
     init_db()
-    threading.Thread(target=watch_snort_log, daemon=True).start()
+    print("[STARTUP] launching snort watcher thread")
+    threading.Thread(target=_run_watcher, daemon=True).start()
+    print("[STARTUP] watcher thread launched")
 
 
 class AskRequest(BaseModel):
